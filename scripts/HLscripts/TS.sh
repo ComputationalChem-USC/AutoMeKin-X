@@ -106,6 +106,9 @@ do
        geo="$(awk '/Final structure/{flag=1; next} EOF{flag=0} flag;END{print ""}' $tsdirll/$name.out)"
     elif [ "$program_opt" = "orca" ]; then
        geo="$(get_geom_orca.sh $tsdirll/$name.out | awk '{if(NF==4) print $0};END{print ""}')"
+    elif [ "$program_opt" = "mlip" ]; then
+       # 20261201: LL mlip TSs (FINAL GEOMETRY block in tsdirLL/<name>.out)
+       geo="$(get_geom_mlip.sh $tsdirll/$name.out | awk '{if(NF==4) print $0};END{print ""}')"
     fi
 
     # Build input file for the HL program
