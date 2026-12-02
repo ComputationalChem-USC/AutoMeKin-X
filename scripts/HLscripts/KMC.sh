@@ -149,7 +149,7 @@ do
      sqlite3 $tsdirhl/MINs/SORTED/minshl.db "select freq from minshl where name='$lmin1'" | wc -l >> $tsdirhl/KMC/RRKM/proc1_TS${procn}.dat
      sqlite3 $tsdirhl/MINs/SORTED/minshl.db "select freq from minshl where name='$lmin1'" | awk '{printf "%10.0f\n",sqrt($1*$1)}'  >> $tsdirhl/KMC/RRKM/proc1_TS${procn}.dat
      sqlite3 $tsdirhl/TSs/SORTED/tsshl.db "select freq from tsshl where name='$lts'" | awk 'END{print NR-1}'  >> $tsdirhl/KMC/RRKM/proc1_TS${procn}.dat
-     sqlite3 $tsdirhl/TSs/SORTED/tsshl.db "select freq from tsshl where name='$lts'" | awk '{if($1>0) printf "%10.0f\n",$1}'  >> $tsdirhl/KMC/RRKM/proc1_TS${procn}.dat
+     sqlite3 $tsdirhl/TSs/SORTED/tsshl.db "select freq from tsshl where name='$lts'" | awk 'NR>1{printf "%10.0f\n",sqrt($1*$1)}'  >> $tsdirhl/KMC/RRKM/proc1_TS${procn}.dat
 ###
      echo "Running proc1_TS"$procn".dat"
      rrkm.exe <$tsdirhl/KMC/RRKM/proc1_TS${procn}.dat > $tsdirhl/KMC/RRKM/proc1_TS${procn}.out  
@@ -193,7 +193,7 @@ do
         sqlite3 $tsdirhl/MINs/SORTED/minshl.db "select freq from minshl where name='$lmin2'" | awk '{printf "%10.0f\n",sqrt($1*$1)}'  >> $tsdirhl/KMC/RRKM/proc2_TS${procn}.dat
 #nfreq_ts
         sqlite3 $tsdirhl/TSs/SORTED/tsshl.db "select freq from tsshl where name='$lts'" | awk 'END{print NR-1}'  >> $tsdirhl/KMC/RRKM/proc2_TS${procn}.dat
-        sqlite3 $tsdirhl/TSs/SORTED/tsshl.db "select freq from tsshl where name='$lts'" | awk '{if($1>0) printf "%10.0f\n",$1}'  >> $tsdirhl/KMC/RRKM/proc2_TS${procn}.dat
+        sqlite3 $tsdirhl/TSs/SORTED/tsshl.db "select freq from tsshl where name='$lts'" | awk 'NR>1{printf "%10.0f\n",sqrt($1*$1)}'  >> $tsdirhl/KMC/RRKM/proc2_TS${procn}.dat
 ###
         echo "Running proc2_TS"$procn".dat"
         rrkm.exe <$tsdirhl/KMC/RRKM/proc2_TS${procn}.dat > $tsdirhl/KMC/RRKM/proc2_TS${procn}.out  
