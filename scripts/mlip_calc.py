@@ -109,6 +109,15 @@ MIN_IMAG_NOISE_CM   = 50.0
 MIN_IMAG_MAX_RETRY  = 3
 MIN_IMAG_DISPLACE_A = 0.3  # Å, step along the imaginary mode before re-relaxing
 
+# Post-tsopt check: a TS must have exactly one imaginary frequency. Any further
+# imaginary mode below -TS_IMAG_NOISE_CM (often a soft torsion) triggers up to
+# TS_IMAG_MAX_RETRY rounds of displacing +/- along the extra mode(s), with a
+# largest atomic displacement of TS_IMAG_DISPLACE_A Å, and re-running the TS opt.
+# AMK_MLIP_TS_VERIFY=0 disables it.
+TS_IMAG_NOISE_CM   = 10.0
+TS_IMAG_MAX_RETRY  = 2
+TS_IMAG_DISPLACE_A = 0.15
+
 
 def get_device():
     if not torch.cuda.is_available():
@@ -258,6 +267,86 @@ def run_minopt_verified(atoms, name, fmax=0.005, steps=500):
               f"after {MIN_IMAG_MAX_RETRY} retries; not accepting as a converged minimum",
               flush=True)
     return converged, freqs_cm, modes, zpe_eV, vib, is_true_min
+
+
+def _drop_vib(vib):
+    """Clean a trial's Vibrations cache and remove its (now empty) directory."""
+    vib.clean()
+    try:
+        os.rmdir(vib.name)
+    except OSError:
+        pass
+
+
+def _n_extra_imag(freqs_cm):
+    """Imaginary modes beyond the reaction coordinate (freqs_cm[0]) above the noise level."""
+    return int(np.sum(freqs_cm[1:] < -TS_IMAG_NOISE_CM)) if freqs_cm.size > 1 else 0
+
+
+def run_tsopt_verified(atoms, name, fmax=0.005, steps=500):
+    """TS opt + frequencies, then make sure only one imaginary mode remains.
+
+    freqs_cm is ordered most-negative first, so freqs_cm[0] is taken as the
+    reaction coordinate and any other mode below -TS_IMAG_NOISE_CM is spurious.
+    If there is one, the geometry is displaced along the spurious mode(s) with
+    both signs and re-optimized; the lowest-energy converged result without
+    spurious modes is kept. Otherwise the trial with the fewest spurious modes
+    seeds the next round. If no trial is clean, the original TS is kept as it
+    was (check_freq_ts and KMC.sh then handle it as before).
+
+    Returns (converged, freqs_cm, modes, zpe_eV, vib); atoms ends at the kept
+    geometry and the caller must vib.clean() as usual."""
+    converged = run_tsopt(atoms, name, fmax=fmax, steps=steps)
+    freqs_cm, modes, zpe_eV, vib = compute_frequencies(atoms, f"{name}_vib")
+    if (os.environ.get('AMK_MLIP_TS_VERIFY', '1') == '0' or freqs_cm.size == 0
+            or freqs_cm[0] >= -TS_IMAG_NOISE_CM or _n_extra_imag(freqs_cm) == 0):
+        return converged, freqs_cm, modes, zpe_eV, vib
+
+    calc = atoms.calc
+    orig = (atoms.positions.copy(), converged, freqs_cm, modes, zpe_eV, vib)
+    base_pos, base_freqs, base_modes = orig[0], freqs_cm, modes
+    for attempt in range(1, TS_IMAG_MAX_RETRY + 1):
+        spur = [i for i in range(1, base_freqs.size) if base_freqs[i] < -TS_IMAG_NOISE_CM]
+        print(f"  {len(spur)} extra imaginary mode(s) {np.round(base_freqs[spur], 1).tolist()} cm^-1 "
+              f"after TS opt -- displacing +/- and re-optimizing (retry {attempt}/{TS_IMAG_MAX_RETRY})",
+              flush=True)
+        d = sum(np.asarray(base_modes[i]) / np.linalg.norm(base_modes[i]) for i in spur)
+        d = d / np.linalg.norm(d, axis=1).max() * TS_IMAG_DISPLACE_A
+        tries = []
+        for sign in (1, -1):
+            trial = atoms.copy()
+            trial.calc = calc
+            trial.positions = base_pos + sign * d
+            conv = run_tsopt(trial, name, fmax=fmax, steps=steps)
+            # separate cache dir per trial: ASE Vibrations reuses cached displacements by name
+            fr, md, zpe, vb = compute_frequencies(trial, f"{name}_vib_r{attempt}{'p' if sign > 0 else 'm'}")
+            nx = _n_extra_imag(fr)
+            ok = bool(conv) and fr.size > 0 and fr[0] < -TS_IMAG_NOISE_CM and nx == 0
+            print(f"    sign {sign:+d}: converged={conv} extra_imag={nx} "
+                  f"freqs={np.round(fr[:3], 1).tolist()}", flush=True)
+            tries.append(dict(ok=ok, nx=nx, e=trial.get_potential_energy(), pos=trial.positions.copy(),
+                              conv=conv, fr=fr, md=md, zpe=zpe, vb=vb))
+        good = [t for t in tries if t['ok']]
+        if good:
+            best = min(good, key=lambda t: t['e'])
+            for t in tries:
+                if t is not best:
+                    _drop_vib(t['vb'])
+            orig[5].clean()
+            atoms.positions = best['pos']
+            print(f"  Single imaginary mode recovered ({best['fr'][0]:.1f} cm^-1)", flush=True)
+            return best['conv'], best['fr'], best['md'], best['zpe'], best['vb']
+        nxt = min(tries, key=lambda t: (t['nx'], t['e']))
+        for t in tries:
+            _drop_vib(t['vb'])
+        base_pos, base_freqs, base_modes = nxt['pos'], nxt['fr'], nxt['md']
+        if base_freqs.size == 0 or base_freqs[0] >= -TS_IMAG_NOISE_CM:
+            break
+
+    print(f"  WARNING: {name} keeps extra imaginary mode(s) after {TS_IMAG_MAX_RETRY} retries; "
+          f"keeping the original TS", flush=True)
+    atoms.positions = orig[0]
+    return orig[1], orig[2], orig[3], orig[4], orig[5]
 
 
 _IRC_HESS_CACHE = {}   # ts_key -> (TS positions, finite-difference Hessian); see run_irc
@@ -912,9 +1001,8 @@ def process_one(name, xyz_content, calc, calctype, model_name, charge=0, mult=1)
                 energy_eV = atoms.get_potential_energy()
                 write_log(log_path, model_name, calctype, atoms, [], 0.0, energy_eV, True)
             else:
-                converged          = run_tsopt(atoms, name)
+                converged, freqs_cm, modes, zpe_eV, vib = run_tsopt_verified(atoms, name)
                 energy_eV          = atoms.get_potential_energy()
-                freqs_cm, modes, zpe_eV, vib = compute_frequencies(atoms, f"{name}_vib")
                 write_log(log_path, model_name, calctype, atoms, freqs_cm, zpe_eV, energy_eV,
                           converged)
                 write_molden_file(atoms, freqs_cm, modes, log_path)
@@ -1224,9 +1312,8 @@ def run_single(calctype, xyzfile, model_name, models_dir, charge, mult, calc=Non
                 energy_eV = atoms.get_potential_energy()
                 write_log(log_path, model_name, calctype, atoms, [], 0.0, energy_eV, True)
             else:
-                converged          = run_tsopt(atoms, name)
+                converged, freqs_cm, modes, zpe_eV, vib = run_tsopt_verified(atoms, name)
                 energy_eV          = atoms.get_potential_energy()
-                freqs_cm, modes, zpe_eV, vib = compute_frequencies(atoms, f"{name}_vib")
                 write_log(log_path, model_name, calctype, atoms, freqs_cm, zpe_eV, energy_eV,
                           converged)
                 write_molden_file(atoms, freqs_cm, modes, log_path)
