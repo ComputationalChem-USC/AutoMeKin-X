@@ -48,7 +48,7 @@ if [[ ("$fi" -ge "$imag") ]]; then
       if [[ ("$ok" -eq "-1") ]]; then
          nt=$(awk '{nt=$2};END{print nt + 1}' $tslistll )
          name=ts${nt}_${nb}
-         printf "ts%5s%18s%70s traj= %4s Path= %10s\n" $nt $name "$string" $i $nb  >> $tslistll
+         printf "ts %5s%18s%70s traj= %4s Path= %10s\n" $nt $name "$string" $i $nb  >> $tslistll
          cp ${file} ${tsdirll}/${name}.out
          if [ -f ${fileden} ]; then cp ${fileden} ${tsdirll}/${name}.den ; fi
          printf "     Pt%2s: TS optimized and added to ts list\n" $npo
@@ -60,7 +60,7 @@ if [[ ("$fi" -ge "$imag") ]]; then
    else
       nt=1
       name=ts${nt}_${nb}
-      printf "ts%5s%18s%70s traj= %4s Path= %10s\n" $nt $name "$string" $i $nb  >> $tslistll
+      printf "ts %5s%18s%70s traj= %4s Path= %10s\n" $nt $name "$string" $i $nb  >> $tslistll
       cp ${file} ${tsdirll}/${name}.out
       if [ -f ${fileden} ]; then cp ${fileden} ${tsdirll}/${name}.den ; fi
       printf "     Pt%2s: TS optimized and added to ts list\n" $npo
