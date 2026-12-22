@@ -70,10 +70,14 @@ else
    echo "0.0" >> $working/fraglist_screened
 fi
 
+#EMN: keep the geometry (xyz with header) of every frag, to compare it later with check_conformers.py
+cp mingeom $working/geom_frag$number.xyz
+
 if [ $number -gt 1 ]; then
 #Looking for conf. isomers of frag
-   reduce3.sh $working frag 
-   iso=$(awk '{nfnr[NR]=NF;for(i=1;i<=NF;i++) n[NR,i]=$i}
+   reduce3.sh $working frag
+#EMN: list ALL previous frags with the same connectivity (the original only took the first one)
+   cands=$(awk '{nfnr[NR]=NF;for(i=1;i<=NF;i++) n[NR,i]=$i}
    END{j=1
    while(j<NR){
       err=0
@@ -81,13 +85,29 @@ if [ $number -gt 1 ]; then
          for(i=3;i<=nfnr[NR];i++) err+=(n[NR,i]-n[j,i])^2
       else
          err=1
-      if(err==0) {printf "1 %6.0f\n",n[j,1];exit}
+      if(err==0) printf "%.0f ",n[j,1]
       j++
       }
-   print "0"
    }' $working/fraglist_screened.red )
-   res=$(echo $iso | awk '{print $1}')
-else 
+#EMN: same connectivity -> repeated only if it is also the same conformer (RMSD of the distance fingerprint < thr)
+   res=0
+   for c in $cands
+   do
+#EMN: one-atom frags have no distances (RMSD=nan): same connectivity is enough, as in the original
+      if [ $natom -eq 1 ]; then
+         res=1
+         iso="1 $c"
+         break
+      fi
+      out="$(check_conformers.py $working/geom_frag$c.xyz $working/geom_frag$number.xyz)"
+      echo "frag$number vs frag$c $(echo "$out" | head -1)" >> $working/fraglist_rmsd.log
+      if echo "$out" | grep -q "MISMO"; then
+         res=1
+         iso="1 $c"
+         break
+      fi
+   done
+else
    echo $number $name > $working/fraglist
    exit
 fi
