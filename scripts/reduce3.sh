@@ -1,6 +1,6 @@
 dir=$1
 pre=$2
-sed 's/_/ _ /g;s/'$pre'/'$pre' /g;s/-/ /g' $dir/$pre"list_screened" | awk '/data/{p[1]=$2;cnt=1;++cnt;p[cnt]=$4;getline
+sed '/data/{s/_/ _ /g;s/'$pre'/'$pre' /g;s/-/ /g}' $dir/$pre"list_screened" | awk '/data/{p[1]=$2;cnt=1;++cnt;p[cnt]=$4;getline
 n=$1
 i=1
 while(i<=n) {
