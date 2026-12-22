@@ -82,12 +82,10 @@ elif [ $ci -eq 1 ]; then
 #Looking for conf. isomers
    reduce2.sh $working MIN 
 
-   sed 's@-0.000@0.000@g' ${working}/MINlist_screened.red | awk '{$1="";tag[NR]=$0}
-   END{
-   for(i=1;i<=NR;i++) {
-      for(j=1;j<i;j++) {
-      if(tag[i]==tag[j]) {print j,i;break}} }
-   }'  > ${working}/conf_isomer 
+#DELTA: same connectivity unless a pair crosses the bond cutoff by more than CIdelta in d/(rcov_i+rcov_j)
+#       (the old exact text comparison of fingerprints split conformers with a pair right at the cutoff)
+   cidelta=$(awk 'BEGIN{d=0.05};{if($1=="CIdelta") d=$2};END{print d}' $inputfile)
+   conf_isomer_delta.py ${tsdirll}/MINs/SORTED/mins.db ${working}/conf_isomer $cidelta
  
    awk '{niso[int($1)]++;iso[int($1),niso[int($1)]]=int($2)}
    END{for (ele in niso) {
