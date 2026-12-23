@@ -53,8 +53,10 @@ start-up):
 Product energies (called by rxn_network.sh after irc_analysis.sh when IRC is mlip):
   mlip_calc.py prodfrag <prod.db> <model> <models_dir> <charge>
       Multi-fragment products get the sum of their separated fragments' energies
-      (each in its lowest spin state) instead of the supermolecule energy; the
-      latter is kept in prod.energy_super. See fragment_energy().
+      (each in its lowest spin state) instead of the supermolecule energy, and
+      the sum of the ZPEs of the separately optimized fragments instead of the
+      ZPE of the complex; the supermolecule values are kept in
+      prod.energy_super / prod.zpe_super. See fragment_energy(), fragment_zpe().
 
 Supported models: uma (UMA-M 1.1), uma-s (UMA-S 1.2.1; optional UMA Nitro on GPU
 with fairchem-core >= 2.24), mace (MACE-OMOL-0); see MLIP_MODELS
@@ -1520,16 +1522,58 @@ def fragment_energy(atoms, calc, charge=0, expected=None, spin_rule='lowest'):
             mults = (1, 3)
         # ties (bare atoms: the atom_refs carry no spin dependence) -> higher mult
         e, _, m = min((round(energy(frag, m), 6), -m, m) for m in mults)
-        parts.append((frag.get_chemical_formula(), m, e))
+        parts.append((frag.get_chemical_formula(), m, e, frag))
     return sum(p[2] for p in parts), parts
+
+
+def fragment_zpe(frag, calc, mult, tag):
+    """ZPE (kcal/mol) of one separated product fragment: the fragment is
+    optimized on its own at multiplicity `mult` (run_minopt_verified) and its
+    Eckart-projected frequencies give the ZPE (0 for a bare atom). Also
+    returns the relaxation energy E_opt - E_frozen (kcal/mol, frozen = the
+    geometry it had inside the product super-system) and whether the result
+    is a true minimum. Runs in a scratch directory so the Sella/Vibrations
+    files of the fragments do not pile up in the caller's directory.
+
+    Why: irc_analysis.sh stores in prod.zpe the ZPE of the whole IRC end-point
+    complex (3N-6 modes, including the 5-6 soft intermolecular ones), while
+    prod.energy is replaced by the separated-fragment sum. E + ZPE of a
+    product then mixed separated-fragment energies with a complex ZPE, about
+    0.4-1.8 kcal/mol too high, unlike barrierless products (LocateTs.py) and
+    HL products (PRODs.sh), which use the ZPE of separately optimized
+    fragments."""
+    import shutil
+    import tempfile
+    if len(frag) == 1:
+        return 0.0, 0.0, True
+    a = frag.copy()
+    a.info['charge'] = 0
+    a.info['spin'] = mult
+    a.calc = calc
+    e0 = a.get_potential_energy()
+    cwd = os.getcwd()
+    tmp = tempfile.mkdtemp(prefix=f'prodfrag_{tag}_')
+    try:
+        os.chdir(tmp)
+        _, freqs, _, zpe_eV, vib, is_min = run_minopt_verified(a, tag, fmax=0.005, steps=500)
+        vib.clean()
+        erel = (a.get_potential_energy() - e0) * mol / kcal
+    finally:
+        os.chdir(cwd)
+        shutil.rmtree(tmp, ignore_errors=True)
+    return zpe_eV * mol / kcal, erel, is_min
 
 
 def run_prodfrag(prod_db, model_name, models_dir, charge):
     """Replace the energy of every multi-fragment product in prod.db (LL, kcal/mol,
     same E_Ha*627.51 convention as irc_analysis.sh) by the sum of its separated
-    fragments (fragment_energy). The supermolecule energy is kept in a new
-    column energy_super. Barrierless entries (min_diss) already hold fragment
-    energies and are skipped. The fragments must match AutoMeKin's partition:
+    fragments (fragment_energy), and its ZPE by the sum of the ZPEs of the
+    separately optimized fragments (fragment_zpe). The supermolecule values
+    are kept in new columns energy_super and zpe_super. The fragment energies
+    are still single points at the super-system geometry (the relaxation of
+    each fragment is only printed). Barrierless entries (min_diss) already
+    hold fragment energies and ZPEs and are skipped. Re-running is safe: the
+    *_super columns are filled only once. The fragments must match AutoMeKin's partition:
     prod.formula is still empty when rxn_network.sh calls this (identifyprod.sh
     fills it later), so it is computed here with FormulaPROD.sh, the same way
     identifyprod.sh does."""
@@ -1545,12 +1589,13 @@ def run_prodfrag(prod_db, model_name, models_dir, charge):
     spin_rule = 'lowest' if model_name.startswith('uma') else 'closed'
     con = sqlite3.connect(prod_db)
     cols = [r[1] for r in con.execute('pragma table_info(prod)')]
-    if 'energy_super' not in cols:
-        con.execute('alter table prod add column energy_super REAL')
-    rows = con.execute("select id,name,energy,energy_super,geom,formula,natom from prod "
-                       "where name not like '%min_diss%'").fetchall()
+    for col in ('energy_super', 'zpe_super'):
+        if col not in cols:
+            con.execute(f'alter table prod add column {col} REAL')
+    rows = con.execute("select id,name,energy,energy_super,zpe,zpe_super,geom,formula,natom "
+                       "from prod where name not like '%min_diss%'").fetchall()
     print(f"AMK_MLIP prodfrag: {len(rows)} products in {prod_db}", flush=True)
-    for pid, name, e, esup, geom, formula, natom in rows:
+    for pid, name, e, esup, zpe, zsup, geom, formula, natom in rows:
         formula = formula or amk_formula(natom, geom)
         lines = [l.split() for l in geom.strip().splitlines() if len(l.split()) == 4]
         from ase import Atoms
@@ -1563,9 +1608,26 @@ def run_prodfrag(prod_db, model_name, models_dir, charge):
         esup = e if esup is None else esup
         enew = round(efr / Hartree * 627.51, 2)
         con.execute('update prod set energy=?, energy_super=? where id=?', (enew, esup, pid))
-        frs = ' + '.join(f'{f}(m={m})' for f, m, _ in parts)
+        frs = ' + '.join(f'{f}(m={m})' for f, m, _, _ in parts)
         print(f"  {name:40s} super {esup:12.2f}  fragments {enew:12.2f}  "
               f"diff {enew - esup:8.2f}  {frs}", flush=True)
+        zsup = zpe if zsup is None else zsup
+        try:
+            zfr = []
+            for k, (f, m, _, frag) in enumerate(parts):
+                z, erel, is_min = fragment_zpe(frag, calc, m, f'PR{pid}_f{k}')
+                zfr.append(z)
+                print(f"      fragment {f:10s} m={m}  ZPE {z:8.3f}  relax {erel:7.2f} kcal/mol"
+                      + ("" if is_min else "  (imaginary mode left)"), flush=True)
+        except Exception as exc:
+            print(f"  {name:40s} kept supermolecule ZPE (fragment opt/freq failed: {exc})",
+                  flush=True)
+            continue
+        znew = round(sum(zfr), 6)
+        con.execute('update prod set zpe=?, zpe_super=? where id=?', (znew, zsup, pid))
+        con.commit()
+        print(f"  {name:40s} ZPE super {zsup:9.3f}  fragments {znew:9.3f}  "
+              f"diff {znew - zsup:7.3f}", flush=True)
     con.commit()
     con.close()
 
